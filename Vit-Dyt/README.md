@@ -1,101 +1,99 @@
-# DyT CIFAR-10 Notebook
+# DyT Vision Transformer on CIFAR-10
 
-## Research Papers
+A 4.8M-parameter vision transformer that uses Dynamic Tanh (DyT) in place of every LayerNorm and a convolutional tokenizer in place of ViT's patch projection. Trained from scratch on CIFAR-10, it reaches **92.99% test accuracy** (93.10% validation).
 
-- **Vision Transformer (ViT)** — Dosovitskiy et al., *"An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale"* (ICLR 2021). ViT introduced patch embeddings and Transformer encoders for image classification.
-- **Dynamic Tanh (DyT)** — Zhu et al., *"Transformers without Normalization"* (CVPR 2025). DyT replaces normalization layers such as LayerNorm with a learnable Dynamic Tanh operation.
+Everything is in [`dyt_cifar10.ipynb`](dyt_cifar10.ipynb): the model, augmentation, training loop, evaluation and Hugging Face checkpointing. [`modal_train.py`](modal_train.py) runs the same notebook unchanged on a Modal GPU.
 
-## Techniques and Features
+![Training curves](plot.png)
 
-- Runs entirely inside `dyt_cifar10.ipynb`, including the ViT/DyT architecture, augmentation pipeline, training loop, evaluation, and checkpoint handling.
-- CIFAR-10 preprocessing uses random crop/flip, RandAugment with `N=2, M=9`, normalization, and a selectable mixup/CutMix recipe.
-- Replaces LayerNorm with learnable Dynamic Tanh blocks throughout the Transformer.
-- Uses mean pooling over patch tokens by default instead of relying on a CLS token.
-- Uses Xavier initialization for the patch projection.
-- AdamW uses separate decay and no-decay parameter groups so biases, DyT parameters, and embeddings are not unnecessarily weight-decayed.
-- Training uses a 300-epoch schedule with 10 warmup epochs, peak learning rate `3e-4`, minimum learning rate `1e-6`, cosine decay, AMP, gradient clipping, and progressive DropPath up to `0.1`.
-- Maintains EMA weights (decay `0.9999` in the resumed `wd05` default) and evaluates both raw and EMA models.
-- Tracks mixed-target training loss, clean training loss and accuracy, validation loss and accuracy, and EMA validation metrics.
-- Complete checkpoints, histories, metrics, and plots are uploaded to the configured Hugging Face repository every five epochs.
-- Checkpoints resume automatically only when the saved experiment configuration matches the current run.
+## Research papers
 
-## Training Workflow
+- **Vision Transformer (ViT):** Dosovitskiy et al., *"An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale"* (ICLR 2021).
+- **Dynamic Tanh (DyT):** Zhu et al., *"Transformers without Normalization"* (CVPR 2025). DyT replaces normalization layers with `DyT(x) = gamma * tanh(alpha * x) + beta`.
+- **Compact Convolutional Transformers (CCT):** Hassani et al., *"Escaping the Big Data Paradigm with Compact Transformers"* (2021). The source of the convolutional tokenizer used here.
 
-Hyperparameter selection is performed using a deterministic 45k/5k training and validation split.
+## Results
 
-The notebook tracks:
+| Split | Accuracy | Cross-entropy |
+|---|---|---|
+| Validation (5,000 held-out training images) | 93.10% | 0.327 |
+| **Test (official 10,000 images, evaluated once)** | **92.99%** | 0.337 |
 
-- augmented and mixed-target training loss,
-- clean training loss and accuracy,
-- validation loss and accuracy,
-- EMA validation loss and accuracy.
+The weights were chosen by best validation accuracy, at epoch 275 of 300. Test accuracy matches validation within 0.1 points, so model selection did not overfit the validation split.
 
-Once the configuration is selected, the final model is retrained from scratch using all 50,000 CIFAR-10 training images.
+Per-class test accuracy, compared with the previous model (4x4 patch embedding, same recipe otherwise):
 
-The test set is reserved for final evaluation only.
+| Class | Previous | Current |
+|---|---|---|
+| airplane | 90.1 | 94.3 |
+| automobile | 94.7 | 97.1 |
+| bird | 84.6 | 91.3 |
+| cat | 75.8 | 83.7 |
+| deer | 82.6 | 91.8 |
+| dog | 80.2 | 89.5 |
+| frog | 92.6 | 95.8 |
+| horse | 90.8 | 94.6 |
+| ship | 91.5 | 95.8 |
+| truck | 91.6 | 96.0 |
+| **overall** | **87.45** | **92.99** |
 
-Each experiment should use a separate Hugging Face experiment folder. Validation experiments and final 50k training runs are stored separately so checkpoints and metrics do not overwrite each other.
+## Model
 
-## Training Experiments
+- **Tokenizer:** a 3x3 convolution (3 to 256 channels, no bias), ReLU, then a 3x3 max pool with stride 2. A 32x32 image becomes a 16x16 grid of 256 tokens, plus a learned position embedding.
+- **Encoder:** 6 pre-norm transformer blocks, width 256, 4 attention heads, MLP width 1024. DyT comes before attention, before the MLP and before the classifier. There are no normalization layers anywhere. DropPath rises linearly to 0.1.
+- **Head:** mean pooling over the tokens, then a linear classifier.
 
-The current default configuration uses:
+## Training recipe
 
-- mean pooling over the 64 patch tokens,
-- Xavier initialization for the patch projection,
-- 300 total epochs,
-- 10 warmup epochs,
-- peak learning rate `3e-4`,
-- minimum learning rate `1e-6`,
-- cosine learning-rate decay,
-- DropPath increasing progressively up to `0.1`,
-- a six-block model with 384 dimensions, six attention heads, and a 1536-dimensional MLP,
-- EMA decay `0.9999`,
-- RandAugment with `N=2, M=9`,
-- mixup with `α=0.1`,
-- weight decay `0.05`,
-- AdamW with separate decay and no-decay parameter groups.
+- 45,000 training and 5,000 validation images, from a fixed split with seed 42. The test set is not used for any decision.
+- 300 epochs, batch 256, AdamW with peak learning rate `3e-4`, 10 linear warmup epochs, then cosine decay to `1e-6`.
+- Weight decay `0.05`, not applied to biases, DyT parameters, the position embedding or the CLS token.
+- AMP and gradient clipping at 5.
+- Random crop with 4-pixel padding, horizontal flip, and RandAugment `N=2, M=9` (on a 0–30 scale).
+- On each batch, CutMix (`alpha=1.0`) or mixup (`alpha=0.2`), with equal probability.
+- Label smoothing `0.1` on the training loss only. Clean-train and validation cross-entropy are unsmoothed.
+- EMA weights with decay `0.999`, evaluated alongside the raw weights every epoch.
+- Early stopping is allowed after epoch 200 if neither validation accuracy nor validation CE has improved for 40 epochs. This run used all 300 epochs.
 
-Raw and EMA validation performance are evaluated every epoch.
+## What was investigated
 
-Clean training accuracy is also measured without random augmentation or mixup so the train/validation generalization gap can be monitored directly.
+Clean training accuracy runs well above validation accuracy late in training, and the gap widens as the learning rate decays. These checks rule out a bug:
 
-The default `wd05` run resumes a matching checkpoint from `checkpoints/generalization-v1/wd05/validation/`. To test the smaller CutMix model from scratch in its own folder, select `EXPERIMENT = "compact_cutmix"` before restarting the kernel. For controlled experiments, restart the kernel between runs and keep all unrelated settings fixed.
+- The training and validation indices are disjoint.
+- Clean-train and validation metrics are computed the same way: same deterministic preprocessing, eval mode, no augmentation, no mixing and no label smoothing.
+- Validation loss is averaged over samples. An older plot summed it, which produced values around 50–190.
+- Validation loss never rises. It falls until about epoch 275 and then levels off.
 
-## Current Status
+The gap is ordinary memorization of a 45k-image training set over 300 epochs. The experiments, all with the same split, seed and schedule:
 
-The revised training pipeline converges substantially faster than the original implementation and reaches much higher validation accuracy.
+| Experiment | Change | Best validation | Test | Gap at epoch 300 |
+|---|---|---|---|---|
+| `compact_cutmix_ls01_v2` | 4x4 patch embedding (64 tokens) | 87.56% | 87.45% | 6.5 points |
+| `deit_aug_v1` | Previous model with DeiT-strength augmentation (RandAugment M=27, mixup 0.8, random erasing 0.25) | 82.14% | not run | 2.7 points |
+| **`conv_stem_v1`** | **Convolutional tokenizer (256 tokens)** | **93.10%** | **92.99%** | **6.1 points** |
 
-A remaining issue is the generalization gap.
+Stronger augmentation shrank the gap only by lowering both accuracies: the model underfit. The convolutional tokenizer left the gap about the same but raised validation accuracy by 5.5 points. It gives the transformer the locality prior it otherwise has to learn from data.
 
-Clean training accuracy approaches approximately 99%, while validation accuracy plateaus substantially lower and validation loss stops improving meaningfully.
+## Compute
 
-This suggests that the model is overfitting despite the added regularization.
+On a T4 (Kaggle), one epoch takes about 2.7 minutes, so 300 epochs is about 13.7 GPU hours. On a Modal A10G the previous 64-token model ran at about 21 s/epoch. The 256-token model should take about 55 s/epoch, roughly 4.6 hours and $6.
 
-The training pipeline itself is stable, but further work is needed to improve generalization and raise the validation ceiling.
+## Running it
 
-## TODO
+1. Store a Hugging Face write token as `HF_TOKEN`: an environment variable, a Colab secret, a Kaggle secret, or an `hf_token` file in an attached private Kaggle dataset. Never paste it into the notebook. Training refuses to start without it, because the uploaded checkpoints are the only protection against a lost session.
+2. Set `HF_REPO_NAME` and `EXPERIMENT` in the configuration cell. Each experiment name gets its own folder, `checkpoints/generalization-v1/<EXPERIMENT>/validation` (or `final-50k`).
+3. Run all cells on a GPU:
+   - **Colab or Kaggle:** open the notebook and choose Run All.
+   - **Modal:** run `modal deploy modal_train.py`, then `python modal_train.py <experiment>`. The setup steps are in the file's docstring.
 
-- Reduce the remaining train/validation generalization gap.
-- Investigate the validation-loss plateau.
-- Tune DropPath strength.
-- Compare mixup strength between the existing experiment presets.
-- Tune RandAugment strength.
-- Tune weight decay.
-- Compare the CutMix presets with their corresponding controls.
-- Test label smoothing.
-- Run controlled ablations so only one major variable changes per experiment.
-- Compare raw and EMA validation performance.
-- Retrain the selected configuration on all 50,000 CIFAR-10 training images.
-- Evaluate the final selected model once on the CIFAR-10 test set.
-- Keep Hugging Face credentials in Colab Secrets instead of storing them directly in the notebook.
+Every five epochs the notebook uploads the full resume state (model, EMA, optimizer, scheduler, scaler, metric histories and RNG states), the best-accuracy and best-loss weights, `metrics.csv`, `loss_history.csv` and `training.png`.
 
-## Tips and Tricks
+When a session ends (Kaggle stops after 12 hours), run the same notebook again: it resumes from the last uploaded epoch. A checkpoint whose configuration, AMP setting or GPU count differs from the current run stops with an error and is never overwritten.
 
-1. Run the notebook in Jupyter or Google Colab so individual cells can be rerun during experimentation.
-2. Restart the kernel before each controlled experiment.
-3. Change only one major variable at a time when running ablations.
-4. Use a new Hugging Face experiment folder for every run.
-5. Compare clean training metrics against validation metrics when diagnosing underfitting or overfitting.
-6. Use validation performance for hyperparameter selection, not the test set.
-7. After selecting the final configuration, retrain from scratch on all 50,000 CIFAR-10 training samples.
-8. Keep generated datasets, checkpoints, logs, and experiment outputs out of Git.
+The finished `conv_stem_v1` run, with its best weights and metrics, is in `checkpoints/generalization-v1/conv_stem_v1/validation/`.
+
+## Next steps
+
+- Retrain on all 50,000 training images with `FINAL_TRAINING=True`, and report that run's test accuracy.
+- Try stronger regularization now that the model has accuracy to spare. Candidates are DropPath 0.2 and moderate random erasing.
+- Measure DyT against LayerNorm with this tokenizer, to isolate DyT's effect.
