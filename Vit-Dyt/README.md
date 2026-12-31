@@ -1,6 +1,6 @@
 # DyT Vision Transformer on CIFAR-10
 
-A 4.8M-parameter vision transformer that uses Dynamic Tanh (DyT) in place of every LayerNorm and a convolutional tokenizer in place of ViT's patch projection. Trained from scratch on CIFAR-10, it reaches **92.99% test accuracy** (93.10% validation).
+A 4.8M-parameter vision transformer that uses Dynamic Tanh (DyT) in place of every LayerNorm and a convolutional tokenizer in place of ViT's patch projection. Trained from scratch on CIFAR-10, it reaches **92.99% test accuracy** (93.10% validation), and 85.15% on the newer CIFAR-10.1 test set.
 
 Everything is in [`dyt_cifar10.ipynb`](dyt_cifar10.ipynb): the model, augmentation, training loop, evaluation and Hugging Face checkpointing. [`modal_train.py`](modal_train.py) runs the same notebook unchanged on a Modal GPU.
 
@@ -14,28 +14,35 @@ Everything is in [`dyt_cifar10.ipynb`](dyt_cifar10.ipynb): the model, augmentati
 
 ## Results
 
-| Split | Accuracy | Cross-entropy |
+| Dataset | Previous model (4x4 patches) | Current model (conv tokenizer) |
 |---|---|---|
-| Validation (5,000 held-out training images) | 93.10% | 0.327 |
-| **Test (official 10,000 images, evaluated once)** | **92.99%** | 0.337 |
+| Validation (5,000 held-out training images) | 87.56% | 93.10% |
+| **CIFAR-10 test (official 10,000 images)** | 87.45% | **92.99%** |
+| **CIFAR-10.1 v6 (2,000 newly collected images)** | 76.25% | **85.15%** |
 
-The weights were chosen by best validation accuracy, at epoch 275 of 300. Test accuracy matches validation within 0.1 points, so model selection did not overfit the validation split.
+The weights were chosen by best validation accuracy, at epoch 275 of 300. CIFAR-10 test accuracy matches validation within 0.1 points, so model selection did not overfit the validation split.
 
-Per-class test accuracy, compared with the previous model (4x4 patch embedding, same recipe otherwise):
+[CIFAR-10.1](https://github.com/modestyachts/CIFAR-10.1) (Recht et al., *"Do CIFAR-10 Classifiers Generalize to CIFAR-10?"*, 2018) is a newer test set of the same ten classes, collected years later with the original procedure. Its images are slightly harder, and published models typically score several points lower on it than on the CIFAR-10 test set.
 
-| Class | Previous | Current |
-|---|---|---|
-| airplane | 90.1 | 94.3 |
-| automobile | 94.7 | 97.1 |
-| bird | 84.6 | 91.3 |
-| cat | 75.8 | 83.7 |
-| deer | 82.6 | 91.8 |
-| dog | 80.2 | 89.5 |
-| frog | 92.6 | 95.8 |
-| horse | 90.8 | 94.6 |
-| ship | 91.5 | 95.8 |
-| truck | 91.6 | 96.0 |
-| **overall** | **87.45** | **92.99** |
+The current model drops 7.8 points (93.0% to 85.2%), within that usual range. The previous model drops 11.2 points (87.4% to 76.2%). So the convolutional tokenizer also holds up better on new images, and its lead grows from 5.5 points on CIFAR-10 to 8.9 points on CIFAR-10.1. With 2,000 images, the CIFAR-10.1 accuracy is accurate to about ±1.6 points (95% interval).
+
+![Accuracy on unseen images](benchmark.png)
+
+Per-class accuracy. CIFAR-10.1 has 200 images per class, so its per-class figures carry about ±3 points of noise.
+
+| Class | CIFAR-10 test, previous | CIFAR-10 test, current | CIFAR-10.1, previous | CIFAR-10.1, current |
+|---|---|---|---|---|
+| airplane | 90.1 | 94.3 | 68.0 | 77.0 |
+| automobile | 94.7 | 97.1 | 71.0 | 77.5 |
+| bird | 84.6 | 91.3 | 70.0 | 86.0 |
+| cat | 75.8 | 83.7 | 67.0 | 78.0 |
+| deer | 82.6 | 91.8 | 78.5 | 87.5 |
+| dog | 80.2 | 89.5 | 71.0 | 80.0 |
+| frog | 92.6 | 95.8 | 87.0 | 91.5 |
+| horse | 90.8 | 94.6 | 80.5 | 91.0 |
+| ship | 91.5 | 95.8 | 82.5 | 88.5 |
+| truck | 91.6 | 96.0 | 87.0 | 94.5 |
+| **overall** | **87.45** | **92.99** | **76.25** | **85.15** |
 
 ## Model
 
