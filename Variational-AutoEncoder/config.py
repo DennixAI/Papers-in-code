@@ -1,30 +1,21 @@
-import os
-import torch
-from dotenv import load_dotenv
+"""Settings for the CelebA VAE. A saved checkpoint resumes only if every value in CONFIG matches."""
 
-load_dotenv(dotenv_path=".env", override=False)
+CONFIG = dict(
+    image_size=128,
+    crop_size=148,                      # center crop of the 178x218 aligned faces, then resize to 128
+    channels=(32, 64, 128, 256, 512),   # one stride-2 convolution per entry: 128 -> 4 pixels
+    latent_dim=128,
+    batch_size=128,
+    epochs=50,
+    learning_rate=1e-3,
+    min_learning_rate=1e-5,
+    warmup_epochs=1,
+    kl_weight=1.0,                      # 1.0 is the standard VAE objective
+    horizontal_flip=True,
+    amp=True,
+    seed=42,
+)
 
-CONFIG = {
-    "image_root": os.path.join("data", "celeba", "images"),
-    "archives_dir": os.path.join("data", "celeba", "archives"),
-    "hf_local_dir": os.path.join("data", "celeba", "hf_snapshot"),
-    "hf_repo_ids": [
-        os.getenv("HF_REPO_ID") or "ashraq/celeba",
-        "celeba",
-    ],
-    "hf_repo_type": "dataset",
-    "hf_token_env": "HG_TOKEN",
-    "image_size": 128,
-    "batch_size": 8,
-    "num_workers": 2,
-    "latent_dim": 64,
-    "hidden_dim": 128,
-    "epochs": 240,
-    "learning_rate": 0.0005,
-    "train_split": 0.8,
-    "checkpoint_dir": "checkpoints",
-    "plot_dir": os.path.join("data", "plots"),
-    "seed": 42,
-}
-
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+HF_REPO = "vae-celeba-v2"           # created private under your Hugging Face account
+EXPERIMENT = "celeba128_latent128_v1"  # checkpoint folder in that repository
+OUT_DIR = "runs"

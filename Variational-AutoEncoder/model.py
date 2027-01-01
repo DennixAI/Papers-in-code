@@ -2,107 +2,87 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+
+def conv_block(in_channels, out_channels, stride):
+    return nn.Sequential(
+        nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=stride, padding=1, bias=False),
+        nn.BatchNorm2d(out_channels),
+        nn.LeakyReLU(0.2),
+    )
+
+
 class Encoder(nn.Module):
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, negative_slope: float = 0.1):
+    def __init__(self, image_size, channels, latent_dim):
         super().__init__()
-        self.features = nn.Sequential(
-            nn.Conv2d(input_dim, hidden_dim, kernel_size=3, stride=1, padding=1),
-            nn.BatchNorm2d(hidden_dim),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Conv2d(hidden_dim, hidden_dim * 2, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm2d(hidden_dim * 2),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Conv2d(hidden_dim * 2, hidden_dim * 2, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm2d(hidden_dim * 2),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Conv2d(hidden_dim * 2, hidden_dim * 2, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm2d(hidden_dim * 2),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Conv2d(hidden_dim * 2, hidden_dim * 2, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm2d(hidden_dim * 2),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Conv2d(hidden_dim * 2, hidden_dim * 2, kernel_size=3, stride=1, padding=1),
-            nn.BatchNorm2d(hidden_dim * 2),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.Flatten(),
-        )
+        layers, previous = [], 3
+        for width in channels:
+            layers.append(conv_block(previous, width, stride=2))
+            previous = width
+        self.features = nn.Sequential(*layers, nn.Flatten())
+        self.final_size = image_size // 2 ** len(channels)
+        flat = channels[-1] * self.final_size ** 2
+        self.mu_head = nn.Linear(flat, latent_dim)
+        self.logvar_head = nn.Linear(flat, latent_dim)
 
     def forward(self, x):
-        return self.features(x)
+        h = self.features(x)
+        return self.mu_head(h), self.logvar_head(h)
 
 
 class Decoder(nn.Module):
-    def __init__(self, input_dim: int, hidden_dim: int, output_dim: int, negative_slope: float = 0.1):
+    """Mirror of the encoder. Upsampling then a 3x3 convolution avoids checkerboard artifacts."""
+
+    def __init__(self, image_size, channels, latent_dim):
         super().__init__()
-        self.expand = nn.Linear(output_dim, 16384)
-        self.reconstruct = nn.Sequential(
-            nn.ConvTranspose2d(input_dim, 64, kernel_size=3, stride=1, padding=1),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.ConvTranspose2d(64, 64, kernel_size=3, stride=1, padding=1),
-            nn.BatchNorm2d(64),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.ConvTranspose2d(64, 64, kernel_size=3, stride=2, padding=1, output_padding=1),
-            nn.BatchNorm2d(64),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.ConvTranspose2d(64, 128, kernel_size=3, stride=2, padding=1, output_padding=1),
-            nn.BatchNorm2d(128),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.ConvTranspose2d(128, 256, kernel_size=3, stride=2, padding=1, output_padding=1),
-            nn.BatchNorm2d(256),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-            nn.ConvTranspose2d(256, 3, kernel_size=3, stride=2, padding=1, output_padding=1),
-            nn.BatchNorm2d(3),
-            nn.LeakyReLU(negative_slope),
-            nn.Dropout(0.2),
-        )
+        reversed_channels = list(reversed(channels))
+        self.start_channels = reversed_channels[0]
+        self.start_size = image_size // 2 ** len(channels)
+        self.expand = nn.Linear(latent_dim, self.start_channels * self.start_size ** 2)
+        layers = []
+        widths = reversed_channels[1:] + [reversed_channels[-1]]
+        previous = self.start_channels
+        for width in widths:
+            layers += [nn.Upsample(scale_factor=2, mode="nearest"), conv_block(previous, width, stride=1)]
+            previous = width
+        self.features = nn.Sequential(*layers)
+        # The output layer is a plain convolution: no normalization, activation or dropout before the sigmoid.
+        self.to_rgb = nn.Conv2d(previous, 3, kernel_size=3, padding=1)
 
     def forward(self, z):
-        z = self.expand(z)
-        z = z.view(-1, 256, 8, 8)
-        reconstructed = self.reconstruct(z)
-        return torch.sigmoid(reconstructed)
+        h = self.expand(z).view(-1, self.start_channels, self.start_size, self.start_size)
+        return torch.sigmoid(self.to_rgb(self.features(h)))
 
 
 class VariationalAutoencoder(nn.Module):
-    def __init__(self, input_dim: int, hidden_dim: int, latent_dim: int):
+    def __init__(self, image_size=128, channels=(32, 64, 128, 256, 512), latent_dim=128):
         super().__init__()
-        self.encoder = Encoder(input_dim, hidden_dim, latent_dim)
-        self.decoder = Decoder(hidden_dim * 2, hidden_dim // 4, latent_dim)
-        self.mu_head = nn.Linear(16384, latent_dim, bias=False)
-        self.logvar_head = nn.Linear(16384, latent_dim, bias=False)
+        if image_size % 2 ** len(channels):
+            raise ValueError("image_size must be divisible by 2 ** len(channels)")
+        self.latent_dim = latent_dim
+        self.encoder = Encoder(image_size, channels, latent_dim)
+        self.decoder = Decoder(image_size, channels, latent_dim)
 
-    def reparameterize(self, mu, log_var):
-        std = torch.exp(log_var / 2.0)
-        eps = torch.randn_like(std)
+    @staticmethod
+    def reparameterize(mu, log_var, generator=None):
+        std = torch.exp(0.5 * log_var)
+        eps = torch.randn(std.shape, device=std.device, dtype=std.dtype, generator=generator)
         return mu + std * eps
 
-    def forward(self, x):
-        encoded = self.encoder(x)
-        mu = self.mu_head(encoded)
-        log_var = self.logvar_head(encoded)
-        z = self.reparameterize(mu, log_var)
-        decoded = self.decoder(z)
-        return decoded, mu, log_var, z
+    def forward(self, x, generator=None):
+        mu, log_var = self.encoder(x)
+        log_var = log_var.clamp(-30.0, 20.0)  # keeps exp() finite under mixed precision
+        z = self.reparameterize(mu, log_var, generator)
+        return self.decoder(z), mu, log_var
+
+    @torch.no_grad()
+    def sample(self, count, device, generator=None):
+        z = torch.randn(count, self.latent_dim, device=device, generator=generator)
+        return self.decoder(z)
 
 
-def vae_loss(reconstructed, target, mu, log_var):
-    recon = F.mse_loss(reconstructed, target, reduction="none")
-    recon = recon.view(reconstructed.size(0), -1).sum(dim=1)
-    recon = recon.mean()
-
-    kl = -0.5 * torch.sum(1 + log_var - mu.pow(2) - log_var.exp(), dim=1)
-    kl = kl.mean()
-
-    total = kl + recon
-    return total, recon, kl
+def vae_loss(reconstructed, target, mu, log_var, kl_weight=1.0):
+    """Per-image loss: summed squared pixel error plus KL divergence to N(0, I), averaged over the batch."""
+    reconstructed, target, mu, log_var = (t.float() for t in (reconstructed, target, mu, log_var))
+    recon = F.mse_loss(reconstructed, target, reduction="none").flatten(1).sum(dim=1).mean()
+    kl = (-0.5 * (1 + log_var - mu.pow(2) - log_var.exp()).sum(dim=1)).mean()
+    return recon + kl_weight * kl, recon, kl

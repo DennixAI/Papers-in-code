@@ -1,0 +1,9 @@
+{
+  "step": 6930,
+  "total_steps": 6930,
+  "tokens_seen": 454164480,
+  "train_hours": 5.345579863588015,
+  "val_loss": 1.256971559045035,
+  "val_perplexity": 3.5147611068635833,
+  "val_tokens": 4765696
+}

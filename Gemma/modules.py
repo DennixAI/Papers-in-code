@@ -1,37 +1,41 @@
-%%writefile modules.py
 import torch
 import torch.nn as nn
 
+
 class GemmaRMSNorm(nn.Module):
+    """RMSNorm with Gemma's unit offset: the scale is (1 + weight) and weight starts at 0."""
+
     def __init__(self, dim: int, eps: float = 1e-6):
         super().__init__()
         self.eps = eps
-        self.weight = nn.Parameter(torch.ones(dim))
+        self.weight = nn.Parameter(torch.zeros(dim))
 
     def forward(self, x):
         x_float = x.float()
-        variance = x_float.pow(2).mean(-1, keepdim=True)
-        x_float = x_float * torch.rsqrt(variance + self.eps)
-        # GEMMA SIGNATURE: The + 1.0 offset
-        return (x_float * self.weight.float()).type_as(x) + 1.0
+        x_float = x_float * torch.rsqrt(x_float.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (x_float * (1.0 + self.weight.float())).type_as(x)
+
 
 class GemmaRotaryEmbedding(nn.Module):
-    def __init__(self, dim, max_position_embeddings=2048, base=10000, device=None):
+    def __init__(self, dim: int, max_position_embeddings: int = 2048, base: float = 10000.0):
         super().__init__()
-        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2).float().to(device) / dim))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
-
-    def forward(self, x, seq_len=None):
-        # x shape: [bsz, heads, seq_len, head_dim]
-        t = torch.arange(seq_len, device=x.device, dtype=self.inv_freq.dtype)
-        freqs = torch.einsum("i,j->ij", t, self.inv_freq)
+        inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2).float() / dim))
+        t = torch.arange(max_position_embeddings).float()
+        freqs = torch.outer(t, inv_freq)
         emb = torch.cat((freqs, freqs), dim=-1)
-        return emb.cos(), emb.sin()
+        self.register_buffer("cos_cached", emb.cos(), persistent=False)
+        self.register_buffer("sin_cached", emb.sin(), persistent=False)
+
+    def forward(self, seq_len: int, dtype: torch.dtype):
+        if seq_len > self.cos_cached.shape[0]:
+            raise ValueError(f"sequence length {seq_len} exceeds max_position_embeddings")
+        return self.cos_cached[:seq_len].to(dtype), self.sin_cached[:seq_len].to(dtype)
+
+
+def rotate_half(x):
+    x1, x2 = x.chunk(2, dim=-1)
+    return torch.cat((-x2, x1), dim=-1)
+
 
 def apply_rotary_pos_emb(q, k, cos, sin):
-    def rotate_half(x):
-        x1 = x[..., :x.shape[-1] // 2]
-        x2 = x[..., x.shape[-1] // 2:]
-        return torch.cat((-x2, x1), dim=-1)
-
     return (q * cos) + (rotate_half(q) * sin), (k * cos) + (rotate_half(k) * sin)
